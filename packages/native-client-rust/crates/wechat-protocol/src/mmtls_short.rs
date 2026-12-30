@@ -54,18 +54,23 @@ async fn short_exchange_inner(
         "http://{host}/mmtls/{}",
         hex::encode(random::<4>()?)
     ))?;
+    let mut headers = vec![
+        ("Content-Type".into(), "application/octet-stream".into()),
+        ("User-Agent".into(), "MicroMessenger Client".into()),
+        ("Upgrade".into(), "mmtls".into()),
+        ("Accept".into(), "*/*".into()),
+        ("Cache-Control".into(), "no-cache".into()),
+    ];
+    // Allow HTTP/1.1 Keep-Alive connection pooling by default (matching official
+    // Mars short-link pooling); opt back into `Connection: close` only via env.
+    if std::env::var("AGENT_WECHAT_SHORT_CONNECTION_CLOSE").as_deref() == Ok("1") {
+        headers.push(("Connection".into(), "close".into()));
+    }
     let response = http
         .send(HttpRequest {
             method: HttpMethod::Post,
             url,
-            headers: vec![
-                ("Content-Type".into(), "application/octet-stream".into()),
-                ("User-Agent".into(), "MicroMessenger Client".into()),
-                ("Upgrade".into(), "mmtls".into()),
-                ("Accept".into(), "*/*".into()),
-                ("Cache-Control".into(), "no-cache".into()),
-                ("Connection".into(), "close".into()),
-            ],
+            headers,
             body: wire,
             timeout,
             max_response_bytes: crate::MAX_MESSAGE_BYTES,

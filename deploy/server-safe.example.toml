@@ -1,0 +1,51 @@
+# Safe baseline server configuration for Layer-1 risk reduction.
+# Copy to:
+#   Linux/macOS: ~/.config/agent-wechat/server/config.toml
+#   Windows:     %USERPROFILE%\.config\agent-wechat\server\config.toml
+# Or launch with:
+#   wx serve --server-config path/to/config.toml
+#
+# Recommended environment variables before starting `wx serve`:
+#   # Layer-1 outbound pacing & call device id
+#   AGENT_WECHAT_SEND_MIN_INTERVAL_MS=1500
+#   AGENT_WECHAT_SEND_JITTER_MS=1200
+#   AGENT_WECHAT_SEND_MAX_PER_MINUTE=20
+#   AGENT_WECHAT_CALL_DEVICE_ID=<16-char-stable-id-matching-your-machine>
+#
+#   # Layer-2 protocol alignment overrides (optional; update to match latest official Linux WeChat)
+#   AGENT_WECHAT_CLIENT_VERSION=0xF2741D1A
+#   AGENT_WECHAT_DEVICE_TYPE="UnifiedPCLinux x86_64"
+#   AGENT_WECHAT_LANGUAGE=zh_CN
+#   AGENT_WECHAT_CERT_VERSION=39
+#   # Optional hex-encoded ClientCheckData (BaseAuthReqInfo field 6) if collected externally:
+#   # AGENT_WECHAT_CLIENT_CHECK_DATA_HEX=<hex>
+#
+#   # Layer-2.5 deep anti-detection & risk circuit breaker controls
+#   # Fixed 16-byte ASCII or 32-hex device_id (prefer copying from official Linux MMKV `key_wechat_device_id`):
+#   # AGENT_WECHAT_DEVICE_ID=<16-byte-ascii-or-32-hex>
+#   # Optional SoftType XML (manual_auth f11 / auto_auth f12) captured from a real Linux machine:
+#   # AGENT_WECHAT_SOFT_TYPE_FILE=/path/to/softtype.xml
+#   # Push reconnect & post-login sync pacing (defaults: 12 reconnects/hour, 800ms stagger):
+#   AGENT_WECHAT_PUSH_MAX_RECONNECTS_PER_HOUR=12
+#   AGENT_WECHAT_POST_LOGIN_STAGGER_MS=800
+#   # Trip local logout immediately on live `weixin` security restriction notice (default: 1; set 0 to disable):
+#   AGENT_WECHAT_RISK_CIRCUIT_BREAKER=1
+#   # Short-link HTTP uses Keep-Alive pooling by default; set 1 only if you need legacy `Connection: close`:
+#   # AGENT_WECHAT_SHORT_CONNECTION_CLOSE=0
+#
+# Strongly recommended:
+#   1. Attach an existing official WeChat for Linux profile (`--official`) so
+#      device_id and saved credentials stay consistent instead of generating a
+#      fresh random device_id on every login.
+#   2. Bypass proxy/TUN for all WeChat domains and IPs (see deploy/flclash-wechat-direct.yaml).
+
+schemaVersion = 1
+
+# Replace with your own normal Linux hostname (avoid "agent-wechat").
+computerName = "Ubuntu-Desktop"
+
+# Keep default session renewal cadence (24h = 86400s); do not set overly short intervals.
+sessionRenewalSeconds = 86400
+
+# Keep raw unsafe protocol endpoints disabled.
+allowUnsafeProtocol = false

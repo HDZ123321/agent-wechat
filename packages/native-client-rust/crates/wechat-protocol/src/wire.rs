@@ -21,6 +21,62 @@ pub fn unix_time() -> Result<u32> {
 pub fn unix_time() -> Result<u32> {
     bail!("SystemTime::now() is unavailable on wasm32; supply a Clock via ProtocolTransport")
 }
+/// Default client language sent in `auto_auth` and `push_login`.
+pub const DEFAULT_LANGUAGE: &str = "zh_CN";
+
+/// Resolve client language from `AGENT_WECHAT_LANGUAGE` or fall back to [`DEFAULT_LANGUAGE`].
+pub fn configured_language() -> String {
+    std::env::var("AGENT_WECHAT_LANGUAGE")
+        .ok()
+        .map(|raw| raw.trim().to_owned())
+        .filter(|v| {
+            !v.is_empty()
+                && v.len() <= 32
+                && v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        })
+        .unwrap_or_else(|| DEFAULT_LANGUAGE.to_owned())
+}
+
+/// Optional `SoftType` hardware/environment payload for `manual_auth` field 11
+/// and `auto_auth` field 12. Loaded from `AGENT_WECHAT_SOFT_TYPE_FILE` (preferred)
+/// or `AGENT_WECHAT_SOFT_TYPE` (inline XML). Returns empty when unset so no
+/// fabricated bytes are injected.
+fn configured_soft_type() -> Vec<u8> {
+    const MAX_SOFT_TYPE_BYTES: usize = 64 * 1024;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Ok(path) = std::env::var("AGENT_WECHAT_SOFT_TYPE_FILE") {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            if let Ok(bytes) = std::fs::read(trimmed) {
+                if !bytes.is_empty() && bytes.len() <= MAX_SOFT_TYPE_BYTES && !bytes.contains(&0) {
+                    return bytes;
+                }
+            }
+        }
+    }
+    if let Ok(inline) = std::env::var("AGENT_WECHAT_SOFT_TYPE") {
+        let trimmed = inline.trim();
+        let bytes = trimmed.as_bytes();
+        if !bytes.is_empty() && bytes.len() <= MAX_SOFT_TYPE_BYTES && !bytes.contains(&0) {
+            return bytes.to_vec();
+        }
+    }
+    Vec::new()
+}
+
+/// Optional hex-encoded `ClientCheckData` payload from `AGENT_WECHAT_CLIENT_CHECK_DATA_HEX`
+/// to populate `BaseAuthReqInfo` field 6 when supplied by an external collector.
+fn configured_client_check_data() -> Option<Vec<u8>> {
+    let raw = std::env::var("AGENT_WECHAT_CLIENT_CHECK_DATA_HEX").ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2 * 1024 * 1024 {
+        return None;
+    }
+    let bytes = hex::decode(trimmed).ok()?;
+    (!bytes.is_empty()).then_some(bytes)
+}
+
 fn text(value: &str, max: usize, empty: bool) -> Result<&[u8]> {
     ensure!(
         (empty || !value.is_empty()) && !value.contains('\0') && value.len() <= max,
@@ -213,13 +269,17 @@ pub fn manual_auth(
     if !key_info.is_empty() {
         base.push(p::bytes(5, &p::buffer(key_info)));
     }
+    if let Some(check_data) = configured_client_check_data() {
+        base.push(p::bytes(6, &p::buffer(&check_data)));
+    }
+    let soft_type = configured_soft_type();
     let aes = p::message(&[
         p::bytes(1, &base_request(profile, 0, 1)?),
         p::bytes(2, &p::message(&base)?),
         p::uint(5, 0),
         p::bytes(8, text(computer_name, 255, false)?),
         p::bytes(9, profile.device_type.as_bytes()),
-        p::bytes(11, &[]),
+        p::bytes(11, &soft_type),
         p::int32(13, 1000),
         p::bytes(19, b"0"),
         p::uint(22, 2),
@@ -241,6 +301,11 @@ pub fn auto_auth(state: &AccountState, point: &[u8], computer_name: &str) -> Res
     if !state.key_info.is_empty() {
         base_auth.push(p::bytes(5, &p::buffer(&state.key_info)));
     }
+    if let Some(check_data) = configured_client_check_data() {
+        base_auth.push(p::bytes(6, &p::buffer(&check_data)));
+    }
+    let language = configured_language();
+    let soft_type = configured_soft_type();
     let aes = p::message(&[
         p::bytes(1, &base_request(&state.device, state.uin, 12)?),
         p::bytes(2, &p::message(&base_auth)?),
@@ -248,8 +313,8 @@ pub fn auto_auth(state: &AccountState, point: &[u8], computer_name: &str) -> Res
         p::uint(6, 0),
         p::bytes(9, text(computer_name, 255, true)?),
         p::bytes(10, state.device.device_type.as_bytes()),
-        p::bytes(11, b"en"),
-        p::bytes(12, &[]),
+        p::bytes(11, language.as_bytes()),
+        p::bytes(12, &soft_type),
         p::bytes(19, state.device.device_type.as_bytes()),
     ])?;
     let rsa = p::message(&[
@@ -271,6 +336,7 @@ pub fn push_login(
         !token.is_empty() && token.len() <= 1024 * 1024,
         "Missing saved token"
     );
+    let language = configured_language();
     p::message(&[
         p::bytes(1, &base_request(profile, 0, 0)?),
         p::bytes(2, text(username, 128, false)?),
@@ -280,7 +346,7 @@ pub fn push_login(
         p::bytes(8, &p::buffer(token)),
         p::bytes(10, &p::buffer(public_key)),
         p::uint(12, 1),
-        p::bytes(13, b"en"),
+        p::bytes(13, language.as_bytes()),
         p::uint(14, 0),
         p::uint(15, 0),
     ])

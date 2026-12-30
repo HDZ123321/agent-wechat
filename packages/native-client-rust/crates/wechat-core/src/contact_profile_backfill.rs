@@ -20,9 +20,9 @@ pub(super) const DONE_KEY: &str = "contact-profile-backfill:done";
 /// Runtime key of the sealed queue.
 const QUEUE_KEY: &str = "contact-profile-backfill:queue";
 /// Friends looked up in one request, one request per pass.
-const LOOKUPS_PER_PASS: usize = 10;
+const LOOKUPS_PER_PASS: usize = 5;
 /// Seconds between passes while friends remain.
-const PASS_INTERVAL: u64 = 30;
+const PASS_INTERVAL: u64 = 60;
 /// Failed lookups before a friend is dropped.
 const MAX_ATTEMPTS: u8 = 8;
 

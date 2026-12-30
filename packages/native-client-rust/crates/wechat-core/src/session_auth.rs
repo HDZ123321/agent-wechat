@@ -422,13 +422,18 @@ impl Core {
             None
         };
         self.logout_local(account)?;
+        let renewal_report = renewal.map(|renewal| RenewalReport {
+            outcome: renewal.outcome,
+            service_code: renewal.service_code,
+        });
+        let trigger_code = auth_rejected(error).then_some(-13);
+        eprintln!(
+            "[risk-guard] account={account} forced local logout: source={source} service_code={trigger_code:?} renewal={renewal_report:?} (check phone for WeChat security notice before scanning again)"
+        );
         let event = AccountConnectionEvent {
             authentication: Some("logged_out".into()),
-            renewal: renewal.map(|renewal| RenewalReport {
-                outcome: renewal.outcome,
-                service_code: renewal.service_code,
-            }),
-            service_code: Some(auth_rejected(error).then_some(-13)),
+            renewal: renewal_report,
+            service_code: Some(trigger_code),
             source: Some(source.to_owned()),
             state: ConnectionState::AuthRequired,
         };

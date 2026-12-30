@@ -83,6 +83,7 @@ impl Core {
         let (account, receipt) = (step.account, step.receipt);
         let store = &self.store;
         store.append_event_once_and_put(account, &key, &data, receipt, b"1")?;
+        self.maybe_trip_security_circuit_breaker(account, step.origin, message);
         Ok(())
     }
 
@@ -169,7 +170,11 @@ impl Core {
             let own = &state.own_username;
             self.record_payment_message(account, message, sender, payment, own, receipt, origin)?;
         }
-        self.store.put_runtime(account, receipt, b"1")
+        self.store.put_runtime(account, receipt, b"1")?;
+        if !deferred {
+            self.maybe_trip_security_circuit_breaker(account, origin, message);
+        }
+        Ok(())
     }
 }
 

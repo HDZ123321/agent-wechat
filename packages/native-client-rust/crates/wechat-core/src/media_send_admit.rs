@@ -47,7 +47,7 @@ impl Core {
         let id = format!("job_{}", uuid::Uuid::new_v4());
         let mut plan = SendPlan {
             request: request.sealed(),
-            client_id: format!("aw_{}", uuid::Uuid::new_v4().simple()),
+            client_id: uuid::Uuid::new_v4().simple().to_string(),
             created_at: u32::try_from(self.now_unix())
                 .map_err(|_| anyhow::anyhow!("clock out of range"))?,
             material: None,

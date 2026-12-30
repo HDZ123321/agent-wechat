@@ -1,0 +1,31 @@
+# FlClash / Mihomo override snippet to force all WeChat traffic DIRECT
+# and bypass Fake-IP (198.18.0.0/15) so logins always use your real residential IP.
+#
+# Apply in FlClash:
+#   1. Add the domains under `dns.fake-ip-filter`.
+#   2. Prepend the rules under `rules` (BEFORE any proxy / MATCH rules).
+
+dns:
+  fake-ip-filter:
+    - "+.weixin.qq.com"
+    - "+.wx.qq.com"
+    - "+.wechat.com"
+    - "+.qpic.cn"
+    - "+.qlogo.cn"
+    - "+.servicewechat.com"
+    - "+.weixinbridge.com"
+    - "+.wechatapp.com"
+
+rules:
+  - "DOMAIN-SUFFIX,weixin.qq.com,DIRECT"
+  - "DOMAIN-SUFFIX,wx.qq.com,DIRECT"
+  - "DOMAIN-SUFFIX,wechat.com,DIRECT"
+  - "DOMAIN-SUFFIX,qpic.cn,DIRECT"
+  - "DOMAIN-SUFFIX,qlogo.cn,DIRECT"
+  - "DOMAIN-SUFFIX,servicewechat.com,DIRECT"
+  - "DOMAIN-SUFFIX,weixinbridge.com,DIRECT"
+  - "DOMAIN-SUFFIX,wechatapp.com,DIRECT"
+  - "PROCESS-NAME,wx.exe,DIRECT"
+  - "PROCESS-NAME,wx,DIRECT"
+  - "PROCESS-NAME,WeChat.exe,DIRECT"
+  - "PROCESS-NAME,Weixin.exe,DIRECT"

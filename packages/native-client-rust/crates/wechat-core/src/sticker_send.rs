@@ -143,7 +143,7 @@ impl Core {
             request: request.sealed(),
             media_quote,
             fence: self.media_authorization_fence(account)?,
-            client_id: format!("aw_{}", uuid::Uuid::new_v4().simple()),
+            client_id: uuid::Uuid::new_v4().simple().to_string(),
             created_at: wechat_protocol::wire::unix_time()?,
             cache_month: String::new(),
             content_id,

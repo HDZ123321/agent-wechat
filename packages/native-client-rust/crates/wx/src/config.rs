@@ -402,7 +402,7 @@ mod tests {
             resolve(&Overrides::default(), &base_env, t.path())
                 .unwrap()
                 .computer_name,
-            "agent-wechat"
+            wechat_core::Core::DEFAULT_COMPUTER_NAME
         );
         std::fs::write(&config, "schemaVersion=1\ncomputerName='  Home Box  '\n").unwrap();
         assert_eq!(
