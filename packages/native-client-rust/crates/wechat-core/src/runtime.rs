@@ -276,6 +276,7 @@ pub struct CoreShared {
     /// Scheduled session renewal's interval and the requests it waits for.
     session_renewal: session_auth::SessionRenewal,
     pub(crate) computer_name: Mutex<String>,
+    pub(crate) send_pacer: crate::send_pacing::SendPacer,
     pub(crate) allow_unsafe_protocol: AtomicBool,
     pub(crate) unsafe_push_hub: unsafe_pushes::UnsafePushHub,
     pub(crate) official_profiles: AsyncMutex<()>,
@@ -544,6 +545,7 @@ impl Core {
                 clawbot_retries: Mutex::default(),
                 session_renewal: session_auth::SessionRenewal::new(),
                 computer_name: Mutex::new(Self::DEFAULT_COMPUTER_NAME.into()),
+                send_pacer: crate::send_pacing::SendPacer::default(),
                 allow_unsafe_protocol: AtomicBool::new(false),
                 unsafe_push_hub: unsafe_pushes::UnsafePushHub::default(),
                 call_epochs: Mutex::new(BTreeMap::new()),
@@ -1219,7 +1221,9 @@ impl Core {
             }
         } else if let Some(official_profile::SavedDeviceSource::Profile(saved)) = saved_source {
             self.progress(&op, "resuming", json!({"method":"official_saved_device"}))?;
-            let mut device = DeviceProfile::generate("UnifiedPCLinux x86_64".into())?;
+            let mut device = DeviceProfile::generate(DeviceProfile::configured_device_type(
+                DeviceProfile::DEFAULT_DEVICE_TYPE,
+            ))?;
             device.device_id = saved.identity.request_device_id()?.to_vec();
             let name = computer_name.clone();
             let options = self.official_login_options(&account)?;
@@ -1260,7 +1264,9 @@ impl Core {
                     &self.vault.open_record(&account, "device", &raw)?,
                 )?
             } else {
-                let mut device = DeviceProfile::generate("UnifiedPCLinux x86_64".into())?;
+                let mut device = DeviceProfile::generate(DeviceProfile::configured_device_type(
+                DeviceProfile::DEFAULT_DEVICE_TYPE,
+            ))?;
                 if let Some(binding) = self.identity_binding(&account)? {
                     let identity = self.read_bound_identity(&account, &binding)?;
                     device.device_id = identity.request_device_id()?.to_vec();
@@ -1781,6 +1787,7 @@ impl Core {
     #[expect(clippy::too_many_lines)]
     pub(crate) async fn perform_send(self: &Arc<Self>, account: &str, id: &str) -> Result<()> {
         let send_guard = self.text_send_gate(account)?.lock_owned().await;
+        self.send_pacer.wait_turn(account).await;
         let guard = self.lock_account(account).await?;
         let core = self.clone();
         let account = account.to_string();

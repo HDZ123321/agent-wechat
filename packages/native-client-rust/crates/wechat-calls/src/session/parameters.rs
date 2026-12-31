@@ -50,12 +50,18 @@ fn build_parameters(video: Option<VideoOfferOptions>, conference: bool) -> Resul
         p::bytes(6, &[]),
         p::uint(7, 0),
     ])?;
+    let cloud_device_id = std::env::var("AGENT_WECHAT_CALL_DEVICE_ID")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty() && value.len() <= 128 && !value.contains('\0'))
+        .map(String::into_bytes)
+        .unwrap_or_else(|| b"Ldeviceid".to_vec());
     let device = p::message(&[
-        p::bytes(1, b"agent-wechat"),
+        p::bytes(1, b"Linux"),
         p::bytes(2, b"native"),
         p::bytes(3, env!("CARGO_PKG_VERSION").as_bytes()),
         p::bytes(4, &[]),
-        p::bytes(5, b"agent-wechat"),
+        p::bytes(5, std::env::consts::ARCH.as_bytes()),
         p::uint(
             7,
             std::thread::available_parallelism().map_or(1, usize::from) as u64,
@@ -97,7 +103,7 @@ fn build_parameters(video: Option<VideoOfferOptions>, conference: bool) -> Resul
             0
         },
         nics: vec![],
-        cloud_device_id: b"Ldeviceid".to_vec(),
+        cloud_device_id,
         app_config_version: 1,
     })
 }

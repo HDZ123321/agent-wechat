@@ -67,13 +67,51 @@ impl fmt::Debug for DeviceProfile {
     }
 }
 impl DeviceProfile {
+    /// Default UnifiedPC Linux client version (`0xF2741D1A`).
+    pub const DEFAULT_CLIENT_VERSION: i32 = -227271398;
+    /// Default UnifiedPC Linux device type string.
+    pub const DEFAULT_DEVICE_TYPE: &'static str = "UnifiedPCLinux x86_64";
+
+    /// Resolve the client version from `AGENT_WECHAT_CLIENT_VERSION` (accepts
+    /// `0x...` hex or signed/unsigned decimal) or fall back to [`Self::DEFAULT_CLIENT_VERSION`].
+    pub fn configured_client_version() -> i32 {
+        std::env::var("AGENT_WECHAT_CLIENT_VERSION")
+            .ok()
+            .and_then(|raw| parse_client_version(&raw))
+            .filter(|&v| v != 0)
+            .unwrap_or(Self::DEFAULT_CLIENT_VERSION)
+    }
+
+    /// Resolve the device type string from `AGENT_WECHAT_DEVICE_TYPE` or fall back
+    /// to `fallback`.
+    pub fn configured_device_type(fallback: &str) -> String {
+        std::env::var("AGENT_WECHAT_DEVICE_TYPE")
+            .ok()
+            .map(|raw| raw.trim().to_owned())
+            .filter(|v| !v.is_empty() && v.len() <= 1024 && !v.contains('\0'))
+            .unwrap_or_else(|| fallback.to_owned())
+    }
+
+    /// Resolve a fixed 16-byte device ID from `AGENT_WECHAT_DEVICE_ID` (accepts
+    /// either a 16-byte raw ASCII identifier or 32 hex characters).
+    pub fn configured_device_id() -> Option<Vec<u8>> {
+        let raw = std::env::var("AGENT_WECHAT_DEVICE_ID").ok()?;
+        parse_device_id(&raw)
+    }
+
     pub fn generate(device_type: String) -> Result<Self> {
-        let bytes = crate::crypto::random::<16>()?;
-        let id = format!("l{}", hex::encode(bytes)).into_bytes()[..16].to_vec();
+        let id = if let Some(configured) = Self::configured_device_id() {
+            configured
+        } else {
+            // Avoid a static `l` prefix regex signature (`^l[0-9a-f]{15}$`)
+            // by using neutral 16-byte lowercase hex when generating a new ID.
+            let bytes = crate::crypto::random::<8>()?;
+            hex::encode(bytes).into_bytes()
+        };
         let p = Self {
             device_id: id,
             device_type,
-            client_version: -227271398,
+            client_version: Self::configured_client_version(),
         };
         p.validate()?;
         Ok(p)
@@ -87,10 +125,41 @@ impl DeviceProfile {
             "Invalid native device profile"
         );
         ensure!(
-            self.client_version == -227271398,
+            self.client_version != 0,
             "Unsupported native client version"
         );
         Ok(())
+    }
+}
+
+fn parse_device_id(raw: &str) -> Option<Vec<u8>> {
+    let trimmed = raw.trim();
+    if trimmed.len() == 32 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if let Ok(decoded) = hex::decode(trimmed) {
+            if decoded.len() == 16 && !decoded.contains(&0) {
+                return Some(decoded);
+            }
+        }
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() == 16 && !bytes.contains(&0) {
+        Some(bytes.to_vec())
+    } else {
+        None
+    }
+}
+
+fn parse_client_version(raw: &str) -> Option<i32> {
+    let trimmed = raw.trim();
+    if let Some(hex_str) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        u32::from_str_radix(hex_str, 16).ok().map(|v| v as i32)
+    } else if let Ok(signed) = trimmed.parse::<i32>() {
+        Some(signed)
+    } else {
+        trimmed.parse::<u32>().ok().map(|v| v as i32)
     }
 }
 /// Raw accepted auth sections, retained only inside the encrypted account state.

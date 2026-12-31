@@ -9,6 +9,86 @@ use wechat_protocol::wire::{Heartbeat, SyncBatch};
 fn heartbeat_interval(heartbeat: &Heartbeat) -> Duration {
     Duration::from_secs((heartbeat.next_interval as u64).clamp(30, 180))
 }
+
+fn jittered_heartbeat_interval(heartbeat: &Heartbeat) -> Duration {
+    let base = heartbeat_interval(heartbeat);
+    #[cfg(test)]
+    {
+        base
+    }
+    #[cfg(not(test))]
+    {
+        let base_ms = u64::try_from(base.as_millis()).unwrap_or(30_000);
+        let jitter_range_ms: u64 = 6_000;
+        let offset_ms = wechat_protocol::crypto::random::<8>()
+            .map(|b| u64::from_le_bytes(b) % (jitter_range_ms + 1))
+            .unwrap_or(jitter_range_ms / 2);
+        let adjusted_ms = base_ms
+            .saturating_add(offset_ms)
+            .saturating_sub(jitter_range_ms / 2)
+            .clamp(25_000, 180_000);
+        Duration::from_millis(adjusted_ms)
+    }
+}
+
+fn push_reconnect_cooldown_secs(was_ready: bool, current_backoff: u64) -> (u64, u64) {
+    #[cfg(test)]
+    {
+        if was_ready {
+            (1, 2)
+        } else {
+            (current_backoff, (current_backoff * 2).min(60))
+        }
+    }
+    #[cfg(not(test))]
+    {
+        let rand_u64 = wechat_protocol::crypto::random::<8>()
+            .map(u64::from_le_bytes)
+            .unwrap_or(0);
+        if was_ready {
+            // Avoid aggressive 1-second reconnect loops after a drop: cool down 15..=45s.
+            let cooldown = 15 + (rand_u64 % 31);
+            (cooldown, 10)
+        } else {
+            let base = current_backoff.max(5);
+            let jitter = rand_u64 % (base / 2 + 1);
+            let wait = base.saturating_add(jitter).min(300);
+            let next = base.saturating_mul(2).min(300);
+            (wait, next)
+        }
+    }
+}
+
+fn max_push_reconnects_per_hour() -> usize {
+    #[cfg(test)]
+    {
+        0
+    }
+    #[cfg(not(test))]
+    {
+        std::env::var("AGENT_WECHAT_PUSH_MAX_RECONNECTS_PER_HOUR")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(12)
+    }
+}
+
+async fn post_login_sync_stagger() {
+    #[cfg(not(test))]
+    {
+        let max_ms = std::env::var("AGENT_WECHAT_POST_LOGIN_STAGGER_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(800);
+        if max_ms > 0 {
+            let rand_ms = wechat_protocol::crypto::random::<8>()
+                .map(|b| u64::from_le_bytes(b) % (max_ms + 1))
+                .unwrap_or(max_ms / 2);
+            let delay_ms = (max_ms / 2).saturating_add(rand_ms);
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        }
+    }
+}
 impl Core {
     pub(super) fn push_connected(&self, account: &str) -> bool {
         self.push_health
@@ -86,14 +166,47 @@ impl Core {
         let core = self.clone();
         let account = account.to_owned();
         tokio::spawn(async move {
-            let mut backoff = 1;
+            let mut backoff = if cfg!(test) { 1u64 } else { 5u64 };
+            let mut recent_attempts: std::collections::VecDeque<Instant> =
+                std::collections::VecDeque::new();
+            let hourly_cap = max_push_reconnects_per_hour();
             while !core.stopping.load(Ordering::SeqCst) && core.store.account(&account).is_ok() {
                 if core.push_allowed(&account).unwrap_or(false) {
+                    if hourly_cap > 0 {
+                        let now = Instant::now();
+                        while let Some(&oldest) = recent_attempts.front() {
+                            if now.saturating_duration_since(oldest) >= Duration::from_secs(3600) {
+                                recent_attempts.pop_front();
+                            } else {
+                                break;
+                            }
+                        }
+                        if recent_attempts.len() >= hourly_cap {
+                            eprintln!(
+                                "[risk-guard] account={account} hit push reconnect cap ({hourly_cap}/h); cooling down 300s to avoid reconnect storm"
+                            );
+                            let _ = core.store.append_event_once(
+                                &account,
+                                &format!(
+                                    "push:reconnect_cap:{}",
+                                    wechat_store::unix_seconds() / 300
+                                ),
+                                &wechat_store::Diagnostic::new(
+                                    wechat_store::EventKind::AccountPush,
+                                    json!({
+                                        "state": "reconnect_cooldown",
+                                        "capPerHour": hourly_cap,
+                                        "cooldownSeconds": 300
+                                    }),
+                                ),
+                            );
+                            tokio::time::sleep(Duration::from_secs(300)).await;
+                            continue;
+                        }
+                        recent_attempts.push_back(now);
+                    }
                     let result = core.push_session(&account, &ready).await;
                     let was_ready = ready.swap(false, Ordering::AcqRel);
-                    if was_ready {
-                        backoff = 1;
-                    }
                     if let Err(error) = result {
                         if core.push_allowed(&account).unwrap_or(false) {
                             let _ = core.store.append_event_once(&account,
@@ -101,11 +214,13 @@ impl Core {
                                 &wechat_store::Diagnostic::new(wechat_store::EventKind::AccountPush, json!({"state":"reconnecting","fallback":"heartbeat_polling","reason":if authentication_required(&error){"auth_required"}else{"connection_unavailable"}})));
                         }
                     }
-                    tokio::time::sleep(Duration::from_secs(backoff)).await;
-                    backoff = (backoff * 2).min(60);
+                    let (wait_secs, next_backoff) =
+                        push_reconnect_cooldown_secs(was_ready, backoff);
+                    backoff = next_backoff;
+                    tokio::time::sleep(Duration::from_secs(wait_secs)).await;
                 } else {
                     ready.store(false, Ordering::Release);
-                    backoff = 1;
+                    backoff = if cfg!(test) { 1 } else { 5 };
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }
             }
@@ -154,14 +269,17 @@ impl Core {
         // Catch-up uses the same durable staging/projection path as manual sync.
         // Only a fully drained baseline makes later commits live inbound events.
         connection = self.drain_push_sync(account, connection, &fence, 6).await?;
+        post_login_sync_stagger().await;
         // Linux's post-login order: NewSync, then WeCom 810, the contact
         // drain, then WeCom 15031 (scene 7).
         let login = self
             .run_openim_sync(account, &fence, OpenImTrigger::Login)
             .await;
         self.openim_outcome(account, login)?;
+        post_login_sync_stagger().await;
         self.drain_contact_sync(account, &fence, ContactSyncScene::Login, 0)
             .await?;
+        post_login_sync_stagger().await;
         let login = self
             .drain_openim_contact_sync(
                 account,
@@ -172,6 +290,7 @@ impl Core {
             )
             .await;
         self.openim_outcome(account, login)?;
+        post_login_sync_stagger().await;
         self.clawbot_sync_on_connect(account, &fence).await?;
         // A sign-out during the drains must not be announced as connected.
         self.check_not_signed_out(account, &fence)?;
@@ -193,7 +312,7 @@ impl Core {
             account,
             &wechat_store::Diagnostic::new(wechat_store::EventKind::AccountPush, json!({"state":"connected","transport":if self.upstream.kind() == crate::upstream::UpstreamKind::Simulator {"simulator"} else {"native_longlink"}})),
         )?;
-        let mut next_heartbeat = Instant::now() + heartbeat_interval(&heartbeat);
+        let mut next_heartbeat = Instant::now() + jittered_heartbeat_interval(&heartbeat);
         let _running = self.loop_running(crate::LoopKind::Push);
         loop {
             let _pass = self.loop_pass(crate::LoopKind::Push);
@@ -221,7 +340,7 @@ impl Core {
                     Ok((connection, beat))
                 })
                 .await?;
-                next_heartbeat = Instant::now() + heartbeat_interval(&result.1);
+                next_heartbeat = Instant::now() + jittered_heartbeat_interval(&result.1);
                 connection = self
                     .on_push_heartbeat(account, result.0, &fence, &result.1)
                     .await?;

@@ -211,9 +211,32 @@ impl Core {
             &state.own_username,
         ) {
             self.retain_control_raw(account, command, receipt)?;
+            let classification = control.classification();
+            if classification == "client_check_without_handler" {
+                eprintln!(
+                    "[risk-guard] account={account} observed WeChat server probe `ClientCheckGetExtInfo` (msg_id={:?}, origin={origin}); native client cannot answer this probe",
+                    message.server_message_id
+                );
+                let probe_key = format!(
+                    "risk-guard:probe:{}",
+                    message.server_message_id.as_deref().unwrap_or(receipt)
+                );
+                let _ = self.store.append_event_once(
+                    account,
+                    &probe_key,
+                    &wechat_store::Diagnostic::new(
+                        wechat_store::EventKind::AccountPush,
+                        serde_json::json!({
+                            "state": "probe_observed",
+                            "probe": "ClientCheckGetExtInfo",
+                            "origin": origin
+                        }),
+                    ),
+                );
+            }
             self.count_sync(crate::SyncWork::ControlObserved {
                 projection: crate::ControlProjection::NoLocalEffect,
-                classification: control.classification(),
+                classification,
             });
             self.store.put_runtime(account, receipt, b"1")?;
             return Ok(None);

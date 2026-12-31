@@ -2,7 +2,37 @@
 use crate::errors::{Service, ServiceRejected};
 use crate::{crypto::*, protobuf as p, MAX_MESSAGE_BYTES};
 use anyhow::{bail, ensure, Result};
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::OnceLock;
 use zeroize::Zeroize;
+
+/// Default authenticated business packet `cert_version`.
+const DEFAULT_AUTH_CERT_VERSION: u16 = 39;
+
+static PACKET_SEQUENCE: OnceLock<AtomicU16> = OnceLock::new();
+
+fn next_packet_sequence() -> Result<u16> {
+    let counter = if let Some(existing) = PACKET_SEQUENCE.get() {
+        existing
+    } else {
+        let seed = u16::from_be_bytes(random()?).max(1);
+        PACKET_SEQUENCE.get_or_init(|| AtomicU16::new(seed))
+    };
+    loop {
+        let seq = counter.fetch_add(1, Ordering::Relaxed);
+        if seq != 0 {
+            return Ok(seq);
+        }
+    }
+}
+
+fn configured_auth_cert_version() -> u16 {
+    std::env::var("AGENT_WECHAT_CERT_VERSION")
+        .ok()
+        .and_then(|v| v.trim().parse::<u16>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(DEFAULT_AUTH_CERT_VERSION)
+}
 
 /// Default Hybrid ECDH business certificate version for MMTLS region 1 (`cn`).
 pub(crate) const REGION_ONE_PRIMARY_CERT_VERSION: u16 = 10014;
@@ -243,7 +273,7 @@ pub fn prelogin_packet(
             compression: 2,
             encryption: 12,
             notice_id: crate::notice::notice_id(&prelogin.request)?,
-            sequence: u16::from_be_bytes(random()?),
+            sequence: next_packet_sequence()?,
         },
         &prelogin.request,
     )
@@ -360,12 +390,12 @@ impl AuthenticatedPacket {
                 original_length: plain.len(),
                 pre_encryption_length: body.len(),
                 key_version: 0,
-                cert_version: 39,
+                cert_version: configured_auth_cert_version(),
                 checksum: checksum(state.uin, plain),
                 compression: if compressed { 1 } else { 2 },
                 encryption: mode,
                 notice_id: crate::notice::notice_id(&encrypted)?,
-                sequence: u16::from_be_bytes(random()?),
+                sequence: next_packet_sequence()?,
             },
             &encrypted,
         )?;
@@ -446,6 +476,16 @@ pub fn account_keys(inner: &Ecdh, auth: &[u8]) -> Result<(Vec<u8>, Vec<u8>, Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn packet_sequences_increment_monotonically_without_zero() {
+        let first = next_packet_sequence().unwrap();
+        let second = next_packet_sequence().unwrap();
+        assert_ne!(first, 0);
+        assert_ne!(second, 0);
+        let expected = if first == u16::MAX { 1 } else { first + 1 };
+        assert_eq!(second, expected);
+    }
+
     #[test]
     fn independent_checksum_vectors() {
         for (uin, payload, expected) in [

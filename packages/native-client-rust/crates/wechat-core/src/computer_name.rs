@@ -6,7 +6,7 @@ use wechat_error::codes;
 
 impl Core {
     /// Default device name reported to WeChat during login and session renewal.
-    pub const DEFAULT_COMPUTER_NAME: &str = "agent-wechat";
+    pub const DEFAULT_COMPUTER_NAME: &str = "Ubuntu-Desktop";
 
     /// Check and normalize a daemon computer name without a core: trimmed,
     /// non-empty, at most 100 UTF-8 bytes and free of control characters.
@@ -259,7 +259,7 @@ mod tests {
         store.create_account("one").unwrap();
         let upstream = Arc::new(RecordedNames::default());
         let core = Core::with_upstream(store, None, upstream.clone()).unwrap();
-        assert_eq!(core.computer_name(), "agent-wechat");
+        assert_eq!(core.computer_name(), Core::DEFAULT_COMPUTER_NAME);
         core.configure_computer_name("  Office Linux Box  ")
             .unwrap();
         assert_eq!(core.computer_name(), "Office Linux Box");
